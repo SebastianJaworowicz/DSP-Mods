@@ -39,7 +39,7 @@ with ZipFile(args.upstream_zip) as upstream, ZipFile(args.output_dir / name, "w"
         out.writestr("plugins/BetterMachines.pdb", pdb.read_bytes())
     out.writestr("manifest.json", json.dumps(manifest, indent=2))
     out.writestr("README.md", "# BetterMachines - unofficial compatibility build\n\n"
-                 "DSP 0.10.35.29659. Disable the original BetterMachines before installing this package. "
+                 "Disable the original BetterMachines before installing this package. "
                  "Back up saves before testing. Original author: kremnev8 (limoka).\n\n"
                  + upstream.read("README.md").decode("utf-8-sig"))
     out.write(ROOT / "Staging" / "CHANGELOG.md", "CHANGELOG.md")

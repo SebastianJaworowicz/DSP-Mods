@@ -1,3 +1,12 @@
+## 1.2.3 (unofficial compatibility build)
+
+- Detect the belt renderer's geometry group size and original source tier from game IL.
+- Append custom belt resources at their actual array offset; recognize existing registrations by asset identity.
+- Use the allocated batch array length in rendering, clearing and cleanup loops.
+- Select the custom belt tier by its item prototype, not by a shared speed value.
+- Fall back to vanilla belt visuals when the layout cannot be safely extended.
+- Restore floating CommonAPI and BepInEx package versions; make GameLibs version overridable, defaulting to the latest 0.10.x reference package.
+
 ## 1.2.2 (unofficial compatibility build)
 
 - Build against DSP 0.10.35.29659 reference assemblies.

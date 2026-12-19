@@ -1,7 +1,7 @@
 {
   "name": "BetterMachines",
-  "description": "Unofficial compatibility update of BetterMachines for DSP 0.10.35.29659.",
-  "version_number": "1.2.2",
+  "description": "Unofficial compatibility build of BetterMachines for Dyson Sphere Program.",
+  "version_number": "1.2.3",
   "dependencies": [
     "xiaoye97-BepInEx-5.4.17",
     "CommonAPI-CommonAPI-1.6.5",

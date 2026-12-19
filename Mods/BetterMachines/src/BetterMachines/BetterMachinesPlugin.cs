@@ -33,7 +33,7 @@ namespace FasterMachines
         
         public const string MOD_DISP_NAME = "Better Machines";
         
-        public const string VERSION = "1.2.2";
+        public const string VERSION = "1.2.3";
 
         public ItemProto smelterMk2item;
 
@@ -482,11 +482,10 @@ namespace FasterMachines
 
         void ModifySpeed()
         {
-            // Belt rendering patches use 16 batches, so install their assets
-            // before modifying the remaining machine prototypes.
-            BeltLogic_Patches.AddMatAndMesh();
+            // Install belt assets before modifying the remaining machine prototypes.
             beltMk4Item.BuildMode = 2;
             beltMk4.prefabDesc.beltPrototype = beltMk4Item.ID;
+            BeltLogic_Patches.AddMatAndMesh(beltMk4Item.ID, beltMk4.prefabDesc.beltSpeed);
 
             ItemProto assemblerMk2 = LDB.items.Select(2304);
             CustomAssemblerDesc assDesc2 = new CustomAssemblerDesc()
