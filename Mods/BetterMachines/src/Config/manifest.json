@@ -1,11 +1,11 @@
 {
   "name": "BetterMachines",
-  "description": "Adds new faster and improved machines, bigger storage and faster belts.",
-  "version_number": "1.2.1",
+  "description": "Unofficial compatibility update of BetterMachines for DSP 0.10.35.29659.",
+  "version_number": "1.2.2",
   "dependencies": [
     "xiaoye97-BepInEx-5.4.17",
     "CommonAPI-CommonAPI-1.6.5",
     "kremnev8-RebindBuildBar-1.0.4"
   ],
-  "website_url": "https://github.com/kremnev8/DSP-Mods/tree/master/Mods/BetterMachines"
+  "website_url": "https://github.com/SebastianJaworowicz/DSP-Mods"
 }

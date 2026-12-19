@@ -33,6 +33,11 @@ namespace FasterMachines
             Configs inst = Configs.instance;
             var builtin = inst.m_builtin;
 
+            if (builtin.beltMat.Length == 16 && builtin.beltMesh.Length == 16)
+                return;
+            if (builtin.beltMat.Length != 12 || builtin.beltMesh.Length != 12)
+                throw new InvalidOperationException("Unexpected belt material/mesh count: " + builtin.beltMat.Length + "/" + builtin.beltMesh.Length);
+
             List<Material> mats = new List<Material>(builtin.beltMat);
             for (int i = 0; i < 4; i++)
             {
@@ -40,7 +45,7 @@ namespace FasterMachines
                 oriMat.color = BetterMachinesPlugin.belt4Color;
                 oriMat.SetColor(emissionColor, BetterMachinesPlugin.belt4Color);
                 oriMat.SetFloat(uvSpeed, 12);
-                mats.Add(Object.Instantiate(oriMat));
+                mats.Add(oriMat);
             }
 
             builtin.beltMat = mats.ToArray();
@@ -49,7 +54,7 @@ namespace FasterMachines
             for (int i = 0; i < 4; i++)
             {
                 var oriMesh = Object.Instantiate(builtin.beltMesh[8 + i]);
-                meshs.Add(Object.Instantiate(oriMesh));
+                meshs.Add(oriMesh);
             }
 
             builtin.beltMesh = meshs.ToArray();
@@ -99,6 +104,7 @@ namespace FasterMachines
         [HarmonyPatch(typeof(CargoTraffic), "Draw")]
         [HarmonyPatch(typeof(CargoTraffic), "ClearStates")]
         [HarmonyPatch(typeof(CargoTraffic), "CreateRenderingBatches")]
+        [HarmonyPatch(typeof(CargoTraffic), "DestroyRenderingBatches")]
         [HarmonyTranspiler]
         public static IEnumerable<CodeInstruction> ColorPatch(IEnumerable<CodeInstruction> instructions)
         {
@@ -144,11 +150,31 @@ namespace FasterMachines
         {
             CodeMatcher matcher = new CodeMatcher(instructions)
                 .MatchForward(false,
+                    new CodeMatch(OpCodes.Ldfld, AccessTools.Field(typeof(PrefabDesc), nameof(PrefabDesc.beltSpeed))),
+                    new CodeMatch(OpCodes.Stloc_S));
+
+            if (!matcher.IsValid)
+            {
+                BetterMachinesPlugin.logger.LogWarning("Prebuild belt gizmo speed pattern not found.");
+                return matcher.InstructionEnumeration();
+            }
+
+            object speedLocal = matcher.Advance(1).Operand;
+
+            matcher.MatchForward(false,
                     new CodeMatch(OpCodes.Ldarg_0),
                     new CodeMatch(OpCodes.Ldfld, AccessTools.Field(typeof(ConnGizmoRenderer), nameof(ConnGizmoRenderer.factory))),
-                    new CodeMatch(OpCodes.Ldloc_3)
-                ).Advance(1)
-                .InsertAndAdvance(new CodeInstruction(OpCodes.Ldloc_S, 6))
+                    new CodeMatch(OpCodes.Ldloc_3),
+                    new CodeMatch(OpCodes.Neg))
+                .Advance(1);
+
+            if (!matcher.IsValid)
+            {
+                BetterMachinesPlugin.logger.LogWarning("Prebuild belt gizmo connection pattern not found.");
+                return matcher.InstructionEnumeration();
+            }
+
+            matcher.InsertAndAdvance(new CodeInstruction(OpCodes.Ldloc_S, speedLocal))
                 .InsertAndAdvance(new CodeInstruction(OpCodes.Ldloca_S, 0))
                 .InsertAndAdvance(Transpilers.EmitDelegate<RefAction<int, ConnGizmoObj>>((int speed, ref ConnGizmoObj renderer) =>
                 {

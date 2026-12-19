@@ -1,3 +1,13 @@
+## 1.2.2 (unofficial compatibility build)
+
+- Build against DSP 0.10.35.29659 reference assemblies.
+- Port tank fill animation patch to FactoryStorage.GameTickTank.
+- Initialize MK.IV belt materials and meshes before other prototype changes; release all belt rendering batches.
+- Adapt the prebuild belt gizmo patch to the current game IL.
+- Retain the original plugin GUID, item, model and recipe IDs.
+
+Runtime validation in DSP is still required.
+
 
 ### v1.2.1
 - Added Negentropy Smelter upgrade after Plane Smelter (mk3) (Thanks to CheesyCrypto)
