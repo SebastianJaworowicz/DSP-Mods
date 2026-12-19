@@ -1,0 +1,73 @@
+name: Release BetterMachines
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/releases/bettermachines/release.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-bettermachines
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish verified build
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          request=.github/releases/bettermachines/release.json
+          version="$(jq -er '.version' "$request")"
+          run_id="$(jq -er '.run_id' "$request")"
+          source_sha="$(jq -er '.source_sha' "$request")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
+          tag="bettermachines-v$version"
+          notes=".github/releases/bettermachines/$version.md"
+          test -s "$notes"
+          test "$(jq -er '.version_number' Mods/BetterMachines/src/Config/manifest.json)" = "$version"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; no assets will be overwritten."
+            exit 0
+          fi
+
+          gh run view "$run_id" --json conclusion,headSha,workflowName | jq -e --arg sha "$source_sha" '.conclusion == "success" and .headSha == $sha and .workflowName == "Build BetterMachines"'
+
+          # Publish the already verified CI artifact, not a fresh restore of
+          # floating NuGet dependencies. Ensure the merged mod source matches it.
+          git fetch --depth=1 origin "$source_sha"
+          git diff --exit-code "$source_sha" "$GITHUB_SHA" -- Mods/BetterMachines/src
+
+          dest="$RUNNER_TEMP/bettermachines-release"
+          mkdir -p "$dest"
+          gh run download "$run_id" --name BetterMachines --dir "$dest"
+
+          python3 - "$version" "$dest" <<'PY'
+          import json, pathlib, sys, zipfile
+          version, directory = sys.argv[1:]
+          directory = pathlib.Path(directory)
+          dll = directory / "BetterMachines.dll"
+          package = directory / f"BetterMachines-{version}.zip"
+          assert dll.is_file() and package.is_file()
+          with zipfile.ZipFile(package) as archive:
+              assert archive.testzip() is None
+              assert json.loads(archive.read("manifest.json"))["version_number"] == version
+              assert archive.read("plugins/BetterMachines.dll") == dll.read_bytes()
+          PY
+
+          gh release create "$tag" "$dest/BetterMachines-$version.zip" "$dest/BetterMachines.dll" --target "$GITHUB_SHA" --title "BetterMachines $version" --notes-file "$notes"
