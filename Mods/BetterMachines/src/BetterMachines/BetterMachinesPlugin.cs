@@ -33,7 +33,7 @@ namespace FasterMachines
         
         public const string MOD_DISP_NAME = "Better Machines";
         
-        public const string VERSION = "1.2.3";
+        public const string VERSION = "1.2.2";
 
         public ItemProto smelterMk2item;
 
