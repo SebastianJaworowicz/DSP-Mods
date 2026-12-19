@@ -1,0 +1,33 @@
+name: Build BetterMachines
+
+on:
+  push:
+    branches: [master, "fix/bettermachines-*"]
+    paths:
+      - "Mods/BetterMachines/src/**"
+      - ".github/workflows/bettermachines.yml"
+      - LICENSE
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Build BetterMachines
+        run: dotnet build Mods/BetterMachines/src/BetterMachines/BetterMachines.csproj --configuration Release --output "$RUNNER_TEMP/bettermachines-build"
+      - name: Download original mod assets
+        run: curl --fail --location --retry 3 https://thunderstore.io/package/download/kremnev8/BetterMachines/1.2.1/ --output "$RUNNER_TEMP/bettermachines-original.zip"
+      - name: Package
+        run: python3 Mods/BetterMachines/src/package.py "$RUNNER_TEMP/bettermachines-original.zip" "$RUNNER_TEMP/bettermachines-build" "$RUNNER_TEMP/bettermachines-artifacts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BetterMachines
+          path: ${{ runner.temp }}/bettermachines-artifacts/
+          if-no-files-found: error
