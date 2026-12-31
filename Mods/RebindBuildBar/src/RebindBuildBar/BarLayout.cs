@@ -1,3 +1,6 @@
+using System;
+using System.Collections.Generic;
+
 namespace RebindBuildBar
 {
     internal static class BarLayout
@@ -22,6 +25,35 @@ namespace RebindBuildBar
         {
             for (int slot = 1; slot <= LastSlot; slot++)
                 if (IsEditable(target, category, slot) && IsEditable(defaults, category, slot)) target[category, slot] = defaults[category, slot];
+        }
+    }
+
+    internal static class PickerLayout
+    {
+        // Keep all items already shown by the game; append only missing IDs into
+        // free, clickable slots. A full grid must not overwrite existing items.
+        internal static int FillMissing<T>(T[] slots, int visibleCount, IEnumerable<T> candidates, Func<T, int> getId, Action<int, T> onPlaced) where T : class
+        {
+            int count = Math.Min(Math.Max(visibleCount, 0), slots.Length);
+            var shown = new HashSet<int>();
+            for (int i = 0; i < count; i++)
+                if (slots[i] != null) shown.Add(getId(slots[i]));
+
+            int next = 0, remaining = 0;
+            foreach (var item in candidates)
+            {
+                if (item == null || !shown.Add(getId(item))) continue;
+                while (next < count && slots[next] != null) next++;
+                if (next >= count)
+                {
+                    remaining++;
+                    continue;
+                }
+                slots[next] = item;
+                onPlaced(next, item);
+                next++;
+            }
+            return remaining;
         }
     }
 

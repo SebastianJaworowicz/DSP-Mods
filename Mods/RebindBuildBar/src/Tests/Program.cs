@@ -83,6 +83,14 @@ static class Program
         BarLayout.RestoreCategory(slots, defaults, 1);
         Check(slots[1, 1] == "belt" && slots[1, 2] == "sorter" && slots[1, 3] == null, "reset restores default and clears added slots");
         Check(slots[2, 1] == "assembler" && slots[9, 1] == "special" && slots[1, 11] == "reserved", "reset preserves all unrelated slots");
+        var pickerSlots = new string[] { "3701", null, "2310", null, null };
+        var pickerIcons = new int[] { 3701, 0, 2310, 0, 0 };
+        int remaining = PickerLayout.FillMissing(pickerSlots, 4, new[] { "3701", "2317", "2317", "2310", "2315", "2309", "2309" }, int.Parse, (slot, item) => pickerIcons[slot] = int.Parse(item));
+        Check(pickerSlots[1] == "2317" && pickerIcons[1] == 2317, "recover hidden Quantum Chemical Plant and its icon");
+        Check(pickerSlots[0] == "3701" && pickerSlots[2] == "2310", "preserve native picker positions");
+        Check(pickerSlots[3] == "2315", "do not duplicate recovered items");
+        Check(remaining == 1, "report overflow without overwriting existing items");
+        Check(pickerSlots[4] == null && pickerIcons[4] == 0, "avoid placing items in non-clickable buffer cells");
         Console.WriteLine(checks + " regression checks passed.");
     }
 }

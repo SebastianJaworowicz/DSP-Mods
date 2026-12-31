@@ -13,7 +13,7 @@ Customize the Dyson Sphere Program build bar, including unassigned slots and bui
 | Restore the displayed category | Click Reset Build Bar and confirm |
 | Restore all editable categories | Ctrl + click Reset Build Bar and confirm |
 
-The reassignment and clear shortcuts can be rebound in the game settings. Normal left-click still selects a building. Locked and empty slots remain available for editing. Camera rotation beginning outside the bar, moving the pointer, or changing categories does not clear a slot.
+The reassignment and clear shortcuts can be rebound in the game settings. Normal left-click still selects a building. Locked and empty slots remain available for editing. Buildings hidden by overlapping item-grid positions are recovered into free cells of the assignment picker when space is available. Camera rotation beginning outside the bar, moving the pointer, or changing categories does not clear a slot.
 
 ## Installation
 

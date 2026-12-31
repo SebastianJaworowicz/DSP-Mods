@@ -23,6 +23,7 @@ namespace RebindBuildBar
         private static int suppressedClickFrame = -1;
         private static int lastPickerFrame = -1;
         private static bool bindingsLoaded;
+        private static Action<ItemProto> activePickerCallback;
         private static ItemProto[,] defaultBindings;
 
         private static Vector2 pickerPos = new Vector2(-300, 238);
@@ -332,19 +333,57 @@ namespace RebindBuildBar
             VFAudio.Create("ui-click-0", null, Vector3.zero, true);
         }
 
+        private static bool IsBuildBarItem(ItemProto proto) => proto != null && proto.ModelIndex != 0 && proto.CanBuild;
+
         private static void OpenPicker(UIBuildMenu menu, int category, int index)
         {
             if (!BarLayout.IsEditable(UIBuildMenu.protos, category, index) || lastPickerFrame == Time.frameCount) return;
+            var picker = UIRoot.instance.uiGame.itemPicker;
+            if (picker == null || !picker.inited || picker.active) return;
             lastPickerFrame = Time.frameCount;
             // Bind the original address even if the category changes while the picker is open.
-            UIItemPickerExtension.Popup(pickerPos, proto =>
+            Action<ItemProto> callback = proto =>
             {
-                if (menu != buildMenu || proto == null || proto.ID == 0 || !BarLayout.IsEditable(UIBuildMenu.protos, category, index)) return;
+                activePickerCallback = null;
+                if (menu != buildMenu || !IsBuildBarItem(proto) || proto.ID == 0 || !BarLayout.IsEditable(UIBuildMenu.protos, category, index)) return;
                 UIBuildMenu.protos[category, index] = proto;
                 StoreBinding(category, index, proto);
                 RefreshAfterEdit(menu, category);
-            }, true, proto => proto.ModelIndex != 0 && proto.CanBuild);
-            UIRoot.instance.uiGame.itemPicker.OnTypeButtonClick(2);
+            };
+            activePickerCallback = callback;
+            UIItemPickerExtension.Popup(pickerPos, callback, true, IsBuildBarItem);
+            if (ReferenceEquals(picker.onReturn, callback)) picker.OnTypeButtonClick(2);
+        }
+
+        // The native picker writes one prototype into each GridIndex position. Items
+        // sharing a position are silently overwritten, including modded buildings.
+        // Recover omitted items in free cells of this picker only; do not mutate LDB.
+        [HarmonyPatch(typeof(UIItemPicker), "RefreshIcons")]
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        public static void RestoreMissingPickerItems(UIItemPicker __instance, int ___currentType, uint[] ___indexArray, ItemProto[] ___protoArray)
+        {
+            if (activePickerCallback == null || !ReferenceEquals(__instance.onReturn, activePickerCallback)) return;
+            if (___protoArray == null || ___indexArray == null || GameMain.iconSet == null) return;
+            var icons = GameMain.iconSet.itemIconIndex;
+            if (icons == null || LDB.items == null || LDB.items.dataArray == null) return;
+
+            // DSP 0.10.35 RefreshIcons/TestMouseIndex expose an 8x14 grid. The
+            // backing buffer contains extra entries that cannot be clicked.
+            int visibleCount = Math.Min(8 * 14, Math.Min(___protoArray.Length, ___indexArray.Length));
+            var candidates = new List<ItemProto>();
+            foreach (var proto in LDB.items.dataArray)
+            {
+                if (!IsBuildBarItem(proto) || proto.GridIndex < 1101 || proto.GridIndex / 1000 != ___currentType) continue;
+                if (proto.ID <= 0 || proto.ID >= icons.Length || icons[proto.ID] == 0) continue;
+                candidates.Add(proto);
+            }
+            int remaining = PickerLayout.FillMissing(___protoArray, visibleCount, candidates, proto => proto.ID, (slot, proto) =>
+            {
+                ___indexArray[slot] = icons[proto.ID];
+                RebindBuildBarPlugin.logger.LogDebug($"Recovered missing build picker item {proto.ID} ({proto.Name.Translate()}, GridIndex {proto.GridIndex}) in cell {slot}.");
+            });
+            if (remaining > 0) RebindBuildBarPlugin.logger.LogWarning($"Build picker tab {___currentType} has no free cells for {remaining} additional buildable items.");
         }
 
         [HarmonyPatch(typeof(UIBuildMenu), "OnChildButtonClick")]
