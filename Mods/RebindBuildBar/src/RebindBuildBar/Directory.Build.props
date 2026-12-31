@@ -35,16 +35,19 @@
     <DebugSymbols>true</DebugSymbols>
   </PropertyGroup>
   
+  <PropertyGroup>
+    <DSPGameLibsVersion Condition="'$(DSPGameLibsVersion)' == ''">0.10.*-*</DSPGameLibsVersion>
+  </PropertyGroup>
+
   <!-- Shared Items -->
   <ItemGroup Label="Plugins">
-    <PackageReference Include="DysonSphereProgram.Modding.LDBTool" Version="3.*" IncludeAssets="compile" />
-    <PackageReference Include="DysonSphereProgram.Modding.CommonAPI" Version="1.*" IncludeAssets="compile" />
+    <PackageReference Include="DysonSphereProgram.Modding.CommonAPI" Version="1.6.*" IncludeAssets="compile" />
   </ItemGroup> 
 
   <ItemGroup Label="Dyson Sphere Program">
     <PackageReference Include="BepInEx.Core" Version="5.*" PrivateAssets="all" />
-    <PackageReference Include="DysonSphereProgram.GameLibs" Version="*-*" IncludeAssets="compile" PrivateAssets="all" />
-    <PackageReference Include="UnityEngine.Modules" Version="2022.3.53" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="DysonSphereProgram.GameLibs" Version="$(DSPGameLibsVersion)" IncludeAssets="compile" PrivateAssets="all" />
+    <PackageReference Include="UnityEngine.Modules" Version="2018.4.12" IncludeAssets="compile" PrivateAssets="all" />
   </ItemGroup>
 
 </Project>

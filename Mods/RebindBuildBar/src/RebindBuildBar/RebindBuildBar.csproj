@@ -1,13 +1,5 @@
-﻿<?xml version="1.0" encoding="utf-8"?>
 <Project Sdk="Microsoft.NET.Sdk">
-  <ItemGroup>
-    <ReferencePathWithRefAssemblies Update="C:\Users\ILYA\.nuget\packages\dysonsphereprogram.modding.ldbtool\2.0.5\lib\net472\LDBTool.dll" />
-  </ItemGroup>
-
-  <Target Name="CopyToStaging" AfterTargets="Build">
-    <Copy
-            SourceFiles="$(IntermediateOutputPath)$(TargetName).dll"
-            DestinationFolder="$(ProjectDir)/Staging"
-            SkipUnchangedFiles="true" />
-  </Target>
+  <PropertyGroup>
+    <Version>1.0.8</Version>
+  </PropertyGroup>
 </Project>
