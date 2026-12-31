@@ -1,0 +1,42 @@
+name: Build RebindBuildBar
+
+on:
+  push:
+    branches: [master, "fix/rebindbuildbar-*"]
+    paths:
+      - "Mods/RebindBuildBar/src/**"
+      - ".github/workflows/rebindbuildbar.yml"
+      - LICENSE
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - name: Run slot and gesture regression checks
+        run: dotnet run --project Mods/RebindBuildBar/src/Tests/Tests.csproj --configuration Release
+      - name: Build RebindBuildBar
+        run: dotnet build Mods/RebindBuildBar/src/RebindBuildBar/RebindBuildBar.csproj --configuration Release --output "$RUNNER_TEMP/rebindbuildbar-build"
+      - name: Verify the compiled Unity input reference
+        run: dotnet run --project Mods/RebindBuildBar/src/Tests/Tests.csproj --configuration Release --no-build -- "$RUNNER_TEMP/rebindbuildbar-build/RebindBuildBar.dll"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RebindBuildBar-DLL
+          path: ${{ runner.temp }}/rebindbuildbar-build/RebindBuildBar.dll
+          if-no-files-found: error
+      - name: Download original mod assets
+        run: curl --fail --location --retry 3 --connect-timeout 15 --max-time 120 https://thunderstore.io/package/download/kremnev8/RebindBuildBar/1.0.7/ --output "$RUNNER_TEMP/rebindbuildbar-original.zip"
+      - name: Package
+        run: python3 Mods/RebindBuildBar/src/package.py "$RUNNER_TEMP/rebindbuildbar-original.zip" "$RUNNER_TEMP/rebindbuildbar-build" "$RUNNER_TEMP/rebindbuildbar-artifacts"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RebindBuildBar-Package
+          path: ${{ runner.temp }}/rebindbuildbar-artifacts/
+          if-no-files-found: error

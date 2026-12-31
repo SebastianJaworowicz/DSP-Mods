@@ -1,10 +1,10 @@
 {
   "name": "RebindBuildBar",
-  "description": "Regain control of your Build Bar! This mod allows to rebind any Build bar items as you desire.",
-  "version_number": "1.0.6",
+  "description": "Customize the build bar, rearrange slots and safely save your bindings.",
+  "version_number": "1.0.8",
   "dependencies": [
-    "xiaoye97-BepInEx-5.4.11",
-    "CommonAPI-CommonAPI-1.1.0"
+    "xiaoye97-BepInEx-5.4.17",
+    "CommonAPI-CommonAPI-1.6.5"
   ],
-  "website_url": "https://github.com/limoka/DSP-Mods/tree/master/Mods/RebindBuildBar"
+  "website_url": "https://github.com/SebastianJaworowicz/DSP-Mods/tree/master/Mods/RebindBuildBar"
 }

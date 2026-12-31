@@ -1,13 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
-using System.Reflection;
 using System.Reflection.Emit;
 using BepInEx;
 using BepInEx.Configuration;
 using CommonAPI.Systems;
 using HarmonyLib;
 using UnityEngine;
-using xiaoye97;
+using UnityEngine.EventSystems;
 using Object = UnityEngine.Object;
 
 namespace RebindBuildBar
@@ -16,7 +15,16 @@ namespace RebindBuildBar
     public static class Patches
     {
         public static UIBuildMenu buildMenu;
-        public static ConfigFile customBarBind = new ConfigFile($"{Paths.ConfigPath}/RebindBuildBar/CustomBarBind.cfg", true);
+        public static ConfigFile customBarBind = new ConfigFile($"{Paths.ConfigPath}/RebindBuildBar/CustomBarBind.cfg", true) { SaveOnConfigSet = false };
+
+        private static readonly SlotGesture clearGesture = new SlotGesture();
+        private static readonly SlotGesture dragGesture = new SlotGesture();
+        private static UIButton dragButton;
+        private static int suppressedClickFrame = -1;
+        private static int lastPickerFrame = -1;
+        private static bool bindingsLoaded;
+        private static Action<ItemProto> activePickerCallback;
+        private static ItemProto[,] defaultBindings;
 
         private static Vector2 pickerPos = new Vector2(-300, 238);
 
@@ -25,8 +33,6 @@ namespace RebindBuildBar
 
         public static Color normalColor = new Color(0.588f, 0.588f, 0.588f, 0.7f);
         public static Color disabledColor = new Color(0.2f, 0.15f, 0.15f, 0.7f);
-
-        public delegate bool RefAction<T1, in T2, in T3>(ref T1 arg1, T2 arg2, T3 arg3);
 
         private static string _lockedText;
 
@@ -54,6 +60,10 @@ namespace RebindBuildBar
         public static void InitResetButton(UIBuildMenu __instance)
         {
             buildMenu = __instance;
+            clearGesture.Reset();
+            dragGesture.Reset();
+            dragButton = null;
+            if (bindingsLoaded) ApplySavedBindings();
 
             GameObject buttonPrefab = RebindBuildBarPlugin.resources.bundle.LoadAsset<GameObject>("Assets/RebindBuildBar/UI/buildmenu-button.prefab");
             GameObject buttonGo = Object.Instantiate(buttonPrefab, __instance.childGroup.transform, false);
@@ -62,15 +72,17 @@ namespace RebindBuildBar
             UIButton button = buttonGo.GetComponent<UIButton>();
             button.onClick += _ =>
             {
-                bool heldCtrl = CustomKeyBindSystem.GetKeyBind("ReassignBuildBar").keyValue;
+                bool heldCtrl = ReassignHeld();
+                int category = __instance.currentCategory;
                 string msg = (heldCtrl ? "ResetBuildMenuQuestion1" : "ResetBuildMenuQuestion2").Translate();
                 
                 UIMessageBox.Show("ResetBuildMenuQuestionTitle".Translate(), msg, "否".Translate(), "是".Translate(),
                     UIMessageBox.QUESTION,
                     null, () =>
                     {
-                        ResetBuildBarItems(heldCtrl);
-                        buildMenu.SetCurrentCategory(buildMenu.currentCategory);
+                        if (buildMenu != __instance) return;
+                        ResetCategories(heldCtrl, category);
+                        __instance.SetCurrentCategory(__instance.currentCategory);
                         VFAudio.Create("ui-click-0", null, Vector3.zero, true);
                     });
             };
@@ -81,134 +93,70 @@ namespace RebindBuildBar
 
         public static void ResetBuildBarItems(bool heldCtrl)
         {
-            UIBuildMenu.staticLoaded = false;
-            if (heldCtrl)
-            {
-                UIBuildMenu.StaticLoad();
-                
-                MethodInfo setBuildBar = AccessTools.Method(typeof(LDBTool), "SetBuildBar", Array.Empty<Type>());
-                setBuildBar.Invoke(null, Array.Empty<object>());
-
-                ResetConfigFile();
-                customBarBind.Save();
-            }
-            else
-            {
-                ReloadOneCategory(buildMenu.currentCategory);
-
-                ResetConfigFile();
-                customBarBind.Save();
-            }
+            if (buildMenu != null) ResetCategories(heldCtrl, buildMenu.currentCategory);
         }
 
-        public static void ReloadOneCategory(int category)
+        public static void ReloadOneCategory(int category) => ResetCategories(false, category);
+
+        private static void ResetCategories(bool all, int category)
         {
-            foreach (ItemProto item in LDB.items.dataArray)
+            if (!all && !BarLayout.IsEditableCategory(category)) return;
+            var protos = UIBuildMenu.protos;
+            var defaults = defaultBindings;
+            if (protos == null || defaults == null)
             {
-                int buildIndex = item.BuildIndex;
-                if (buildIndex > 0)
-                {
-                    int itemCategory = buildIndex / 100;
-                    int buttonIndex = buildIndex % 100;
-                    if (itemCategory == category && itemCategory <= 15 && buttonIndex <= 12)
-                    {
-                        UIBuildMenu.protos[itemCategory, buttonIndex] = item;
-                    }
-                }
+                RebindBuildBarPlugin.logger.LogWarning("Cannot reset build bar before default bindings have been loaded.");
+                return;
             }
-            
-            FieldInfo buildBarDictField = AccessTools.Field(typeof(LDBTool), "BuildBarDict");
-            var barDict = (Dictionary<int, Dictionary<int, int>>)buildBarDictField.GetValue(null);
-            
-            foreach (var kv in barDict)
+            for (int c = 1; c <= BarLayout.LastCategory && c < protos.GetLength(0); c++)
             {
-                foreach (var kv2 in kv.Value)
-                {
-                    var item = LDB.items.Select(kv2.Value);
-                    if (item != null && kv.Key == category)
-                    {
-                        UIBuildMenu.protos[kv.Key, kv2.Key] = item;
-                    }
-                }
+                if (!all && c != category) continue;
+                BarLayout.RestoreCategory(protos, defaults, c);
+                for (int i = 1; i <= BarLayout.LastSlot && i < protos.GetLength(1); i++) StoreBinding(c, i, protos[c, i]);
             }
-
-            UIBuildMenu.staticLoaded = true;
+            customBarBind.Save();
         }
 
-        [HarmonyPatch(typeof(UIBuildMenu), "SetCurrentCategory")]
-        [HarmonyTranspiler]
-        public static IEnumerable<CodeInstruction> ShowLockedIcons(IEnumerable<CodeInstruction> instructions)
-        {
-            CodeMatcher matcher = new CodeMatcher(instructions)
-                .MatchForward(false,
-                    new CodeMatch(OpCodes.Ldarg_0),
-                    new CodeMatch(OpCodes.Ldfld),
-                    new CodeMatch(OpCodes.Ldc_I4_1),
-                    new CodeMatch(OpCodes.Callvirt)
-                )
-                .Advance(-2)
-                .InsertAndAdvance(new CodeInstruction(OpCodes.Ldarg_0))
-                .InsertAndAdvance(new CodeInstruction(OpCodes.Ldloc_S, 4))
-                .InsertAndAdvance(Transpilers.EmitDelegate<Action<UIBuildMenu, int>>(ButtonLogic));
-
-            return matcher.InstructionEnumeration();
-        }
-
+        // Preserve the original early-game locked-category behavior. Render editable
+        // slots in postfixes instead of relying on the game's slot-loop local indices.
         [HarmonyPatch(typeof(UIBuildMenu), "_OnUpdate")]
         [HarmonyTranspiler]
         public static IEnumerable<CodeInstruction> ShowLockedIconsUpdate(IEnumerable<CodeInstruction> instructions)
         {
-            CodeMatcher matcher = new CodeMatcher(instructions)
-                .MatchForward(false,
-                    new CodeMatch(OpCodes.Ldfld, AccessTools.Field(typeof(Proto), nameof(Proto.ID))),
-                    new CodeMatch(OpCodes.Stloc_S),
-                    new CodeMatch(OpCodes.Ldloc_0))
-                .MatchForward(false, new CodeMatch(OpCodes.Ldloc_3))
-                .Advance(1)
+            var codes = new List<CodeInstruction>(instructions);
+            var matcher = new CodeMatcher(codes)
+                .MatchForward(false, new CodeMatch(OpCodes.Ldfld, AccessTools.Field(typeof(Proto), nameof(Proto.ID))), new CodeMatch(OpCodes.Stloc_S), new CodeMatch(OpCodes.Ldloc_0));
+            if (matcher.IsValid) matcher.MatchForward(false, new CodeMatch(OpCodes.Ldloc_3));
+            if (!matcher.IsValid)
+            {
+                RebindBuildBarPlugin.logger.LogWarning("Locked-category patch did not match; using native category availability.");
+                return codes;
+            }
+            matcher.Advance(1)
                 .InsertAndAdvance(new CodeInstruction(OpCodes.Ldloc_2))
                 .InsertAndAdvance(new CodeInstruction(OpCodes.Ldarg_0))
                 .InsertAndAdvance(Transpilers.EmitDelegate<Func<bool, int, UIBuildMenu, bool>>((result, index, that) =>
                 {
                     if (result) return true;
-                    if (!GameMain.history.TechUnlocked(1001) || index == 9) return false;
-
+                    if (GameMain.history == null || !GameMain.history.TechUnlocked(1001) || index == 9) return false;
                     that.isAnyCategoryUnlocked = true;
                     return true;
                 }));
-
-
-            matcher.MatchForward(false,
-                    new CodeMatch(OpCodes.Ldarg_0),
-                    new CodeMatch(OpCodes.Ldfld),
-                    new CodeMatch(OpCodes.Ldc_I4_1)
-                )
-                .MatchForward(false,
-                    new CodeMatch(OpCodes.Callvirt, AccessTools.Method(typeof(GameHistoryData), nameof(GameHistoryData.ItemUnlocked))));
-
-            CodeMatcher matcher2 = matcher.Clone();
-            matcher2.MatchForward(false,
-                    new CodeMatch(OpCodes.Stfld, AccessTools.Field(typeof(UIButton), nameof(UIButton.highlighted))))
-                .Advance(1);
-
-            Label label = (Label) matcher2.Operand;
-
-            matcher.Advance(1)
-                .InsertAndAdvance(new CodeInstruction(OpCodes.Pop))
-                .SetInstruction(new CodeInstruction(OpCodes.Br, label));
-
-
-            matcher.MatchForward(false,
-                    new CodeMatch(OpCodes.Ldfld),
-                    new CodeMatch(OpCodes.Callvirt, AccessTools.Method(typeof(Component), "get_gameObject")),
-                    new CodeMatch(OpCodes.Ldc_I4_0),
-                    new CodeMatch(OpCodes.Callvirt, AccessTools.Method(typeof(GameObject), nameof(GameObject.SetActive)))
-                )
-                .Advance(5)
-                .InsertAndAdvance(new CodeInstruction(OpCodes.Ldarg_0))
-                .InsertAndAdvance(new CodeInstruction(OpCodes.Ldloc_S, 9))
-                .InsertAndAdvance(Transpilers.EmitDelegate<Action<UIBuildMenu, int>>(ButtonLogic));
-
             return matcher.InstructionEnumeration();
+        }
+
+        [HarmonyPatch(typeof(UIBuildMenu), "SetCurrentCategory")]
+        [HarmonyPostfix]
+        public static void RefreshCategoryPostfix(UIBuildMenu __instance) => RefreshEditableSlots(__instance);
+
+        [HarmonyPatch(typeof(UIBuildMenu), "_OnUpdate")]
+        [HarmonyPostfix]
+        public static void RefreshSlotsPostfix(UIBuildMenu __instance) => RefreshEditableSlots(__instance);
+
+        private static void RefreshEditableSlots(UIBuildMenu menu)
+        {
+            if (!IsEditableMenu(menu) || GameMain.history == null || menu.player == null) return;
+            for (int i = 1; i <= BarLayout.LastSlot && i < menu.childButtons.Length && i < UIBuildMenu.protos.GetLength(1); i++) ButtonLogic(menu, i);
         }
 
         private static void ButtonLogic(UIBuildMenu menu, int i)
@@ -253,6 +201,9 @@ namespace RebindBuildBar
             if (itemId == 0)
             {
                 menu.childIcons[i].enabled = false;
+                menu.childIcons[i].sprite = null;
+                menu.childNumTexts[i].text = "";
+                menu.childButtons[i].highlighted = false;
                 menu.childButtons[i].tips.itemId = 0;
             }
             else
@@ -263,16 +214,18 @@ namespace RebindBuildBar
                 menu.childButtons[i].tips.delay = 0.2f;
                 menu.childNumTexts[i].text = lockedText;
                 menu.childNumTexts[i].color = lockedTextColor;
-                if (menu.childIcons[i].sprite == null && UIBuildMenu.protos[menu.currentCategory, i] != null)
+                if (UIBuildMenu.protos[menu.currentCategory, i] != null && menu.childIcons[i].sprite != UIBuildMenu.protos[menu.currentCategory, i].iconSprite)
                 {
                     menu.childIcons[i].sprite = UIBuildMenu.protos[menu.currentCategory, i].iconSprite;
                 }
 
                 menu.childIcons[i].color = disabledColor;
+                menu.childButtons[i].highlighted = false;
             }
 
 
             menu.childButtons[i].gameObject.SetActive(true);
+            menu.childButtons[i].button.gameObject.SetActive(true);
             menu.childButtons[i].button.interactable = true;
         }
 
@@ -297,6 +250,7 @@ namespace RebindBuildBar
             menu.childButtons[i].tips.itemId = itemId;
             menu.childButtons[i].tips.corner = 8;
             menu.childButtons[i].tips.delay = 0.2f;
+            menu.childButtons[i].gameObject.SetActive(true);
             menu.childButtons[i].button.gameObject.SetActive(true);
             int num3 = package.GetItemCount(itemId);
             bool flag2 = menu.player.inhandItemId == itemId;
@@ -309,7 +263,7 @@ namespace RebindBuildBar
             menu.childNumTexts[i].text = ((num3 > 0) ? menu.strb.ToString().Trim() : "");
             menu.childNumTexts[i].color = textColor;
             menu.childButtons[i].button.interactable = true;
-            if (menu.childIcons[i].sprite == null && UIBuildMenu.protos[menu.currentCategory, i] != null)
+            if (UIBuildMenu.protos[menu.currentCategory, i] != null && menu.childIcons[i].sprite != UIBuildMenu.protos[menu.currentCategory, i].iconSprite)
             {
                 menu.childIcons[i].sprite = UIBuildMenu.protos[menu.currentCategory, i].iconSprite;
             }
@@ -321,163 +275,212 @@ namespace RebindBuildBar
         }
 
 
-        [HarmonyPatch(typeof(VFPreload), "InvokeOnLoadWorkEnded")]
-        [HarmonyPriority(Priority.Low)]
-        [HarmonyPostfix]
-        public static void LoadBar()
+        private static bool IsEditableMenu(UIBuildMenu menu) => menu != null && menu.childGroup != null && menu.childGroup.gameObject.activeSelf && menu.childButtons != null && BarLayout.IsEditable(UIBuildMenu.protos, menu.currentCategory, 1);
+
+        private static ConfigEntry<int> Binding(int category, int index, ItemProto proto) => customBarBind.Bind("BuildBarBinds", (category * 100 + index).ToString(), proto?.ID ?? 0, proto == null ? "Unused" : $"Item: {proto.Name.Translate()}");
+
+        private static void StoreBinding(int category, int index, ItemProto proto) => Binding(category, index, proto).Value = proto?.ID ?? 0;
+
+        private static void ApplySavedBindings()
         {
-            for (int i = 0; i < UIBuildMenu.protos.GetLength(0); i++)
-            for (int j = 0; j < UIBuildMenu.protos.GetLength(1); j++)
+            var protos = UIBuildMenu.protos;
+            if (protos == null) return;
+            for (int c = 1; c <= BarLayout.LastCategory && c < protos.GetLength(0); c++)
+            for (int i = 1; i <= BarLayout.LastSlot && i < protos.GetLength(1); i++)
             {
-                if (i == 0 || j == 0) continue;
-                if (i > 8 || j > 10) continue;
-
-                int buildIndex = i * 100 + j;
-                ItemProto proto = UIBuildMenu.protos[i, j];
-
-                if (proto != null && proto.ID != 0)
-                {
-                    ConfigEntry<int> result = customBarBind.Bind("BuildBarBinds",
-                        buildIndex.ToString(),
-                        proto.ID,
-                        $"Item: {proto.Name.Translate()}");
-                    
-                    if (result.Value == 0)
-                    {
-                        UIBuildMenu.protos[i, j] = default;
-                    }
-                    else if (result.Value > 0 && LDB.items.Exist(result.Value) && result.Value != proto.ID)
-                    {
-                        UIBuildMenu.protos[i, j] = LDB.items.Select(result.Value);
-                    }
-                }
-                else
-                {
-                    ConfigEntry<int> result = customBarBind.Bind("BuildBarBinds",
-                        buildIndex.ToString(),
-                        0,
-                        "Unused");
-
-                    if (result.Value > 0 && LDB.items.Exist(result.Value))
-                    {
-                        UIBuildMenu.protos[i, j] = LDB.items.Select(result.Value);
-                    }
-                }
+                int itemId = Binding(c, i, protos[c, i]).Value;
+                if (itemId == 0) protos[c, i] = null;
+                else if (itemId > 0 && LDB.items.Exist(itemId)) protos[c, i] = LDB.items.Select(itemId);
+                // Keep IDs of temporarily unavailable mods in the config.
             }
         }
 
-        private static void ResetConfigFile()
+        [HarmonyPatch(typeof(VFPreload), "InvokeOnLoadWorkEnded")]
+        [HarmonyPriority(Priority.Last)]
+        [HarmonyPostfix]
+        public static void LoadBar()
         {
-            for (int i = 0; i < UIBuildMenu.protos.GetLength(0); i++)
-            for (int j = 0; j < UIBuildMenu.protos.GetLength(1); j++)
+            if (UIBuildMenu.protos == null) return;
+            // Capture native and mod-added defaults after database registration, before applying user overrides.
+            if (!bindingsLoaded) defaultBindings = (ItemProto[,])UIBuildMenu.protos.Clone();
+            ApplySavedBindings();
+            bindingsLoaded = true;
+            customBarBind.Save();
+        }
+
+        private static bool ReassignHeld() => CustomKeyBindSystem.GetKeyBind("ReassignBuildBar").keyValue;
+
+        private static int ButtonSlot(UIBuildMenu menu, UIButton button)
+        {
+            if (!IsEditableMenu(menu) || button == null) return -1;
+            for (int i = 1; i <= BarLayout.LastSlot && i < menu.childButtons.Length; i++)
+                if (menu.childButtons[i] == button) return i;
+            return -1;
+        }
+
+        private static int HoveredSlot(UIBuildMenu menu)
+        {
+            if (!IsEditableMenu(menu)) return -1;
+            for (int i = 1; i <= BarLayout.LastSlot && i < menu.childButtons.Length; i++)
+                if (menu.childButtons[i] != null && menu.childButtons[i].isPointerEnter) return i;
+            return -1;
+        }
+
+        private static void RefreshAfterEdit(UIBuildMenu menu, int category)
+        {
+            customBarBind.Save();
+            if (menu == buildMenu && menu.currentCategory == category) menu.SetCurrentCategory(category);
+            VFAudio.Create("ui-click-0", null, Vector3.zero, true);
+        }
+
+        private static bool IsBuildBarItem(ItemProto proto) => proto != null && proto.ModelIndex != 0 && proto.CanBuild;
+
+        private static void OpenPicker(UIBuildMenu menu, int category, int index)
+        {
+            if (!BarLayout.IsEditable(UIBuildMenu.protos, category, index) || lastPickerFrame == Time.frameCount) return;
+            var picker = UIRoot.instance.uiGame.itemPicker;
+            if (picker == null || !picker.inited || picker.active) return;
+            lastPickerFrame = Time.frameCount;
+            // Bind the original address even if the category changes while the picker is open.
+            Action<ItemProto> callback = proto =>
             {
-                if (i == 0 || j == 0) continue;
-                if (i > 8 || j > 10) continue;
+                activePickerCallback = null;
+                if (menu != buildMenu || !IsBuildBarItem(proto) || proto.ID == 0 || !BarLayout.IsEditable(UIBuildMenu.protos, category, index)) return;
+                UIBuildMenu.protos[category, index] = proto;
+                StoreBinding(category, index, proto);
+                RefreshAfterEdit(menu, category);
+            };
+            activePickerCallback = callback;
+            UIItemPickerExtension.Popup(pickerPos, callback, true, IsBuildBarItem);
+            if (ReferenceEquals(picker.onReturn, callback)) picker.OnTypeButtonClick(2);
+        }
 
-                int buildIndex = i * 100 + j;
-                ItemProto proto = UIBuildMenu.protos[i, j];
+        // The native picker writes one prototype into each GridIndex position. Items
+        // sharing a position are silently overwritten, including modded buildings.
+        // Recover omitted items in free cells of this picker only; do not mutate LDB.
+        [HarmonyPatch(typeof(UIItemPicker), "RefreshIcons")]
+        [HarmonyPostfix]
+        [HarmonyPriority(Priority.Last)]
+        public static void RestoreMissingPickerItems(UIItemPicker __instance, int ___currentType, uint[] ___indexArray, ItemProto[] ___protoArray)
+        {
+            if (activePickerCallback == null || !ReferenceEquals(__instance.onReturn, activePickerCallback)) return;
+            if (___protoArray == null || ___indexArray == null || GameMain.iconSet == null) return;
+            var icons = GameMain.iconSet.itemIconIndex;
+            if (icons == null || LDB.items == null || LDB.items.dataArray == null) return;
 
-                if (proto != null && proto.ID != 0)
-                {
-                    ConfigEntry<int> result = customBarBind.Bind("BuildBarBinds",
-                        buildIndex.ToString(),
-                        proto.ID,
-                        $"Item: {proto.Name.Translate()}");
-
-                    result.Value = proto.ID;
-                    UIBuildMenu.protos[i, j] = proto;
-                }
-                else
-                {
-                    ConfigEntry<int> result = customBarBind.Bind("BuildBarBinds",
-                        buildIndex.ToString(),
-                        0,
-                        "Unused");
-
-                    result.Value = 0;
-                    UIBuildMenu.protos[i, j] = default;
-                }
+            // DSP 0.10.35 RefreshIcons/TestMouseIndex expose an 8x14 grid. The
+            // backing buffer contains extra entries that cannot be clicked.
+            int visibleCount = Math.Min(8 * 14, Math.Min(___protoArray.Length, ___indexArray.Length));
+            var candidates = new List<ItemProto>();
+            foreach (var proto in LDB.items.dataArray)
+            {
+                if (!IsBuildBarItem(proto) || proto.GridIndex < 1101 || proto.GridIndex / 1000 != ___currentType) continue;
+                if (proto.ID <= 0 || proto.ID >= icons.Length || icons[proto.ID] == 0) continue;
+                candidates.Add(proto);
             }
+            int remaining = PickerLayout.FillMissing(___protoArray, visibleCount, candidates, proto => proto.ID, (slot, proto) =>
+            {
+                ___indexArray[slot] = icons[proto.ID];
+                RebindBuildBarPlugin.logger.LogDebug($"Recovered missing build picker item {proto.ID} ({proto.Name.Translate()}, GridIndex {proto.GridIndex}) in cell {slot}.");
+            });
+            if (remaining > 0) RebindBuildBarPlugin.logger.LogWarning($"Build picker tab {___currentType} has no free cells for {remaining} additional buildable items.");
         }
 
         [HarmonyPatch(typeof(UIBuildMenu), "OnChildButtonClick")]
         [HarmonyPrefix]
         public static bool OnChildClick(UIBuildMenu __instance, int index)
         {
-            if (!CustomKeyBindSystem.GetKeyBind("ReassignBuildBar").keyValue) return true;
-            if (buildMenu.currentCategory < 1 || buildMenu.currentCategory >= 9) return true;
-
-            int buildIndex = buildMenu.currentCategory * 100 + index;
-
-
-            UIItemPickerExtension.Popup(pickerPos, proto =>
-            {
-                if (proto != null && proto.ID != 0)
-                {
-                    ConfigEntry<int> result = customBarBind.Bind("BuildBarBinds",
-                        buildIndex.ToString(),
-                        proto.ID,
-                        $"Item: {proto.Name.Translate()}");
-                    result.Value = proto.ID;
-                    UIBuildMenu.protos[buildMenu.currentCategory, index] = proto;
-                    buildMenu.SetCurrentCategory(buildMenu.currentCategory);
-                    VFAudio.Create("ui-click-0", null, Vector3.zero, true);
-                }
-            }, true, proto => proto.ModelIndex != 0 && proto.CanBuild);
-            UIRoot.instance.uiGame.itemPicker.OnTypeButtonClick(2);
+            if (suppressedClickFrame == Time.frameCount && __instance == buildMenu) return false;
+            if (!IsEditableMenu(__instance) || !BarLayout.IsEditable(UIBuildMenu.protos, __instance.currentCategory, index) || !ReassignHeld()) return true;
+            OpenPicker(__instance, __instance.currentCategory, index);
             return false;
+        }
+
+        [HarmonyPatch(typeof(UIButton), "OnPointerDown")]
+        [HarmonyPostfix]
+        public static void BeginDrag(UIButton __instance, PointerEventData eventData)
+        {
+            if (eventData.button != PointerEventData.InputButton.Left) return;
+            dragGesture.Reset();
+            dragButton = null;
+            var menu = buildMenu;
+            int slot = ButtonSlot(menu, __instance);
+            if (slot < 1 || !ReassignHeld() || !BarLayout.IsEditable(UIBuildMenu.protos, menu.currentCategory, slot) || UIBuildMenu.protos[menu.currentCategory, slot] == null) return;
+            dragButton = __instance;
+            dragGesture.Begin(menu.currentCategory, slot, eventData.position.x, eventData.position.y);
+        }
+
+        [HarmonyPatch(typeof(UIButton), "OnPointerUp")]
+        [HarmonyPostfix]
+        public static void EndDrag(UIButton __instance, PointerEventData eventData)
+        {
+            if (eventData.button != PointerEventData.InputButton.Left || dragButton != __instance || !dragGesture.Active) return;
+            var menu = buildMenu;
+            int category = IsEditableMenu(menu) ? menu.currentCategory : -1;
+            dragGesture.Observe(category, eventData.position.x, eventData.position.y, ReassignHeld());
+            // PointerUp is sent to the pressed button; get the destination from the current raycast.
+            var hit = eventData.pointerCurrentRaycast.gameObject;
+            int target = hit == null ? -1 : ButtonSlot(menu, hit.GetComponentInParent<UIButton>());
+            if (dragGesture.Moved || dragGesture.Cancelled || target != dragGesture.Slot) suppressedClickFrame = Time.frameCount;
+            if (dragGesture.CanDrop(category, target) && BarLayout.TrySwap(UIBuildMenu.protos, category, dragGesture.Slot, target))
+            {
+                StoreBinding(category, dragGesture.Slot, UIBuildMenu.protos[category, dragGesture.Slot]);
+                StoreBinding(category, target, UIBuildMenu.protos[category, target]);
+                RefreshAfterEdit(menu, category);
+            }
+            dragGesture.Reset();
+            dragButton = null;
+        }
+
+        private static void UpdateClear(UIBuildMenu menu)
+        {
+            var clear = CustomKeyBindSystem.GetKeyBind("ClearBuildBar");
+            if (VFInput.inputing || !VFInput.inScreen || Cursor.lockState == CursorLockMode.Locked)
+            {
+                clearGesture.Reset();
+                return;
+            }
+            if (clear == null || clear.defaultBind.id < 0 || clear.defaultBind.id >= VFInput.override_keys.Length) return;
+            CombineKey key = VFInput.override_keys[clear.defaultBind.id].IsNull() ? clear.defaultBind.key : VFInput.override_keys[clear.defaultBind.id];
+            Vector3 position = Input.mousePosition;
+            if (key.GetKeyDown()) clearGesture.Begin(menu.currentCategory, HoveredSlot(menu), position.x, position.y);
+            clearGesture.Observe(menu.currentCategory, position.x, position.y, true);
+            if (!clear.keyValue) return;
+            int slot = HoveredSlot(menu);
+            if (clearGesture.IsClick(menu.currentCategory, slot) && BarLayout.IsEditable(UIBuildMenu.protos, menu.currentCategory, slot) && UIBuildMenu.protos[menu.currentCategory, slot] != null)
+            {
+                UIBuildMenu.protos[menu.currentCategory, slot] = null;
+                StoreBinding(menu.currentCategory, slot, null);
+                RefreshAfterEdit(menu, menu.currentCategory);
+            }
+            clearGesture.Reset();
         }
 
         public static void Update()
         {
-            if (buildMenu == null || !buildMenu.childGroup.gameObject.activeSelf) return;
-            if (buildMenu.currentCategory < 1 || buildMenu.currentCategory >= 9) return;
-
-            if (CustomKeyBindSystem.GetKeyBind("ClearBuildBar").keyValue)
+            var menu = buildMenu;
+            if (!IsEditableMenu(menu))
             {
-                for (int i = 1; i <= 10; i++)
+                clearGesture.Reset();
+                if (dragGesture.Active) dragGesture.Observe(-1, Input.mousePosition.x, Input.mousePosition.y, false);
+                return;
+            }
+            if (dragGesture.Active)
+            {
+                dragGesture.Observe(menu.currentCategory, Input.mousePosition.x, Input.mousePosition.y, ReassignHeld());
+                if (!Input.GetMouseButton(0) && !Input.GetMouseButtonUp(0))
                 {
-                    if (!buildMenu.childButtons[i].isPointerEnter) continue;
-
-                    int buildIndex = buildMenu.currentCategory * 100 + i;
-
-                    ConfigEntry<int> result = customBarBind.Bind("BuildBarBinds",
-                        buildIndex.ToString(),
-                        0,
-                        "Cleared by player");
-                    result.Value = 0;
-                    UIBuildMenu.protos[buildMenu.currentCategory, i] = default;
-                    buildMenu.SetCurrentCategory(buildMenu.currentCategory);
-                    VFAudio.Create("ui-click-0", null, Vector3.zero, true);
-                    return;
+                    dragGesture.Reset();
+                    dragButton = null;
                 }
             }
-
-            if (!CustomKeyBindSystem.GetKeyBind("ReassignBuildBar").keyValue) return;
-
-            for (int j = 1; j <= 10; j++)
+            UpdateClear(menu);
+            if (!ReassignHeld() || VFInput.inputing || !VFInput.inScreen) return;
+            for (int i = 1; i <= BarLayout.LastSlot; i++)
             {
-                if (Input.GetKeyDown(KeyCode.F1 + (j - 1)) && VFInput.inScreen && !VFInput.inputing)
-                {
-                    int buildIndex = buildMenu.currentCategory * 100 + j;
-
-                    UIItemPickerExtension.Popup(pickerPos, proto =>
-                    {
-                        if (proto != null && proto.ID != 0)
-                        {
-                            ConfigEntry<int> result = customBarBind.Bind("BuildBarBinds",
-                                buildIndex.ToString(),
-                                proto.ID,
-                                $"Item: {proto.Name.Translate()}");
-                            result.Value = proto.ID;
-                            UIBuildMenu.protos[buildMenu.currentCategory, j] = proto;
-                            buildMenu.SetCurrentCategory(buildMenu.currentCategory);
-                            VFAudio.Create("ui-click-0", null, Vector3.zero, true);
-                        }
-                    }, true, proto => proto.ModelIndex != 0 && proto.CanBuild);
-                    UIRoot.instance.uiGame.itemPicker.OnTypeButtonClick(2);
-                    return;
-                }
+                if (!Input.GetKeyDown(KeyCode.F1 + (i - 1))) continue;
+                OpenPicker(menu, menu.currentCategory, i);
+                return;
             }
         }
     }
