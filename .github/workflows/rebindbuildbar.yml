@@ -24,6 +24,8 @@ jobs:
         run: dotnet run --project Mods/RebindBuildBar/src/Tests/Tests.csproj --configuration Release
       - name: Build RebindBuildBar
         run: dotnet build Mods/RebindBuildBar/src/RebindBuildBar/RebindBuildBar.csproj --configuration Release --output "$RUNNER_TEMP/rebindbuildbar-build"
+      - name: Verify the compiled Unity input reference
+        run: dotnet run --project Mods/RebindBuildBar/src/Tests/Tests.csproj --configuration Release --no-build -- "$RUNNER_TEMP/rebindbuildbar-build/RebindBuildBar.dll"
       - uses: actions/upload-artifact@v4
         with:
           name: RebindBuildBar-DLL

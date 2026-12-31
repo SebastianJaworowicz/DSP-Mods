@@ -1,4 +1,7 @@
 using System;
+using System.IO;
+using System.Reflection.Metadata;
+using System.Reflection.PortableExecutable;
 using RebindBuildBar;
 
 static class Program
@@ -11,8 +14,34 @@ static class Program
         Console.WriteLine("PASS: " + name);
     }
 
-    static void Main()
+    // Inspect the emitted metadata without loading any Unity or game assemblies.
+    static void VerifyInputReference(string dllPath)
     {
+        using var stream = File.OpenRead(dllPath);
+        using var pe = new PEReader(stream);
+        var metadata = pe.GetMetadataReader();
+        int references = 0;
+        foreach (var handle in metadata.TypeReferences)
+        {
+            var type = metadata.GetTypeReference(handle);
+            if (metadata.GetString(type.Namespace) != "UnityEngine" || metadata.GetString(type.Name) != "Input") continue;
+            references++;
+            string scope = type.ResolutionScope.Kind == HandleKind.AssemblyReference
+                ? metadata.GetString(metadata.GetAssemblyReference((AssemblyReferenceHandle)type.ResolutionScope).Name)
+                : type.ResolutionScope.Kind.ToString();
+            Check(scope == "UnityEngine.InputLegacyModule", "UnityEngine.Input resolves to UnityEngine.InputLegacyModule (actual: " + scope + ")");
+        }
+        Check(references > 0, "compiled DLL contains the UnityEngine.Input type reference");
+    }
+
+    static void Main(string[] args)
+    {
+        if (args.Length != 0)
+        {
+            if (args.Length != 1) throw new ArgumentException("Expected exactly one DLL path.");
+            VerifyInputReference(args[0]);
+            return;
+        }
         var g = new SlotGesture();
         g.Begin(1, 2, 100, 100);
         g.Observe(1, 102, 102, true);
