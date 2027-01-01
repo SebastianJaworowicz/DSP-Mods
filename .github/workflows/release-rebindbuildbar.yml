@@ -1,0 +1,75 @@
+name: Release RebindBuildBar
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - ".github/releases/rebindbuildbar/release.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-rebindbuildbar
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish verified build
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          request=.github/releases/rebindbuildbar/release.json
+          version="$(jq -er '.version' "$request")"
+          run_id="$(jq -er '.run_id' "$request")"
+          source_sha="$(jq -er '.source_sha' "$request")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$run_id" =~ ^[0-9]+$ ]]
+          [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]]
+          tag="rebindbuildbar-v$version"
+          notes=".github/releases/rebindbuildbar/$version.md"
+          test -s "$notes"
+          test "$(jq -er '.version_number' Mods/RebindBuildBar/src/Config/manifest.json)" = "$version"
+
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; no assets will be overwritten."
+            exit 0
+          fi
+
+          gh run view "$run_id" --json conclusion,headSha,workflowName,headBranch | jq -e --arg sha "$source_sha" '.conclusion == "success" and .headSha == $sha and .workflowName == "Build RebindBuildBar" and .headBranch == "master"'
+
+          # Publish the already verified CI artifacts, not a new dependency restore.
+          git fetch --depth=1 origin "$source_sha"
+          git diff --exit-code "$source_sha" "$GITHUB_SHA" -- Mods/RebindBuildBar/src LICENSE
+
+          dest="$RUNNER_TEMP/rebindbuildbar-release"
+          mkdir -p "$dest"
+          gh run download "$run_id" --name RebindBuildBar-DLL --dir "$dest"
+          gh run download "$run_id" --name RebindBuildBar-Package --dir "$dest"
+
+          python3 - "$version" "$dest" <<'PY'
+          import json, pathlib, sys, zipfile
+          version, directory = sys.argv[1:]
+          directory = pathlib.Path(directory)
+          dll = directory / "RebindBuildBar.dll"
+          package = directory / f"RebindBuildBar-{version}.zip"
+          assert dll.is_file() and package.is_file()
+          with zipfile.ZipFile(package) as archive:
+              assert archive.testzip() is None
+              manifest = json.loads(archive.read("manifest.json"))
+              assert manifest["name"] == "RebindBuildBar" and manifest["version_number"] == version
+              assert archive.read("plugins/RebindBuildBar.dll") == dll.read_bytes()
+              assert archive.read("plugins/rebindbarbundle").startswith(b"Unity")
+          PY
+
+          gh release create "$tag" "$dest/RebindBuildBar-$version.zip" "$dest/RebindBuildBar.dll" --target "$source_sha" --title "RebindBuildBar $version" --notes-file "$notes"
